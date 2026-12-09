@@ -1,0 +1,21 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Transcript {
+  id          String   @id @default(cuid())
+  title       String   @default("Untitled Recording")
+  text        String   @db.Text
+  language    String   @default("hi-en")
+  engine      String   @default("whisper")
+  durationSec Float    @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([createdAt(sort: Desc)])
+}
