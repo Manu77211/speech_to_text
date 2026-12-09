@@ -12,6 +12,7 @@ export class WhisperSession {
   private queue: Blob[] = [];
   private isFlushing = false;
   private closed = false;
+  private recentContext = "";
   private options: WhisperSessionOptions;
 
   constructor(options: WhisperSessionOptions) {
@@ -131,6 +132,9 @@ export class WhisperSession {
         const formData = new FormData();
         formData.append("file", chunk, "chunk.wav");
         formData.append("language", this.options.language);
+        if (this.recentContext) {
+          formData.append("prompt", this.recentContext);
+        }
 
         const res = await fetch("/api/transcribe", {
           method: "POST",
@@ -148,8 +152,19 @@ export class WhisperSession {
           continue;
         }
 
-        if (data.text?.trim()) {
-          this.options.onTranscript(data.text.trim());
+        const cleaned = (data.text ?? "").trim();
+        const lower = cleaned.toLowerCase().replace(/[.!,?]/g, "");
+        const HALLUCINATIONS = new Set([
+          "",
+          "thank you",
+          "thanks for watching",
+          "you",
+          "bye",
+          "subtitles by",
+        ]);
+        if (cleaned && !HALLUCINATIONS.has(lower)) {
+          this.recentContext = `${this.recentContext} ${cleaned}`.trim().slice(-120);
+          this.options.onTranscript(cleaned);
         }
       } catch (err) {
         this.options.onError(

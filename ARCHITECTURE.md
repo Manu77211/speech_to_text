@@ -1,66 +1,74 @@
 # System Architecture
 
-## 1. High-Level Overview
+## 1. Overview
 
-The application is split into two deployable services plus a managed serverless database:
+HinglishSTT is structured around a **Next.js App Router** web application deployed on Vercel, paired with **Neon PostgreSQL** via Prisma ORM and a dual-engine Speech-to-Text layer:
 
-1. **Web App & CRUD API (`Next.js` on Vercel):** Serves the Recorder UI (`/`), History Dashboard (`/dashboard`), and REST API (`/api/transcripts`) backed by PostgreSQL.
-2. **Self-Hosted Open-Source STT Service (`FastAPI + faster-whisper` on Hugging Face Spaces):** Handles real-time multilingual (Hindi + English) speech-to-text over WebSockets using an open-source Whisper model.
-3. **Database (`PostgreSQL` on Neon):** Stores all saved transcriptions and metadata.
+1. **Whisper AI Engine:** Client-side 16kHz PCM audio capture with Voice Activity Detection (VAD) streaming WAV phrases to `/api/transcribe`, backed by `whisper-large-v3` (Groq or Hugging Face Inference) and optional local `faster-whisper`.
+2. **Browser Speech Engine:** Native `SpeechRecognition` API (`en-IN` / `hi-IN`) for zero-latency word-by-word interim streaming.
+
+---
+
+## 2. End-to-End Request & Audio Flow
 
 ```mermaid
-flowchart LR
-    User["User (Browser Mic)"] -->|16kHz PCM/WAV over WSS| Whisper["FastAPI + faster-whisper\n(HF Spaces Docker)"]
-    User -->|Fallback: Web Speech API| BrowserAPI["Browser SpeechRecognition\n(hi-IN / en-IN)"]
-    User -->|HTTPS REST| NextAPI["Next.js App Router\n(Vercel)"]
-    NextAPI -->|Prisma ORM| DB[("PostgreSQL\n(Neon)")]
+sequenceDiagram
+    participant U as User (Browser)
+    participant A as AudioChunkRecorder (VAD)
+    participant W as WhisperSession
+    participant API as POST /api/transcribe
+    participant LLM as Groq Whisper + Llama 3.1
+    participant DB as Neon PostgreSQL
+
+    U->>A: Start Recording (Whisper AI)
+    A->>A: Capture 16kHz Mono PCM + 150ms pre-roll
+    A->>A: Detect speech (RMS >= 0.014), wait for 550ms pause
+    A->>W: Flush 44-byte RIFF WAV Blob
+    W->>API: POST multipart/form-data (file, language, context)
+    API->>LLM: Transcribe (whisper-large-v3, verbose_json, temp=0)
+    LLM-->>API: Segments (filter no_speech_prob < 0.7, avg_logprob > -1.0)
+    alt language == "hi-en" and Devanagari detected
+        API->>LLM: Transliterate Devanagari -> Roman Hinglish (llama-3.1-8b-instant)
+        LLM-->>API: Romanized Hinglish text
+    end
+    API-->>W: { text, language, provider }
+    W-->>U: Append finalized phrase to TranscriptPanel
+    U->>DB: Click Save -> POST /api/transcripts
 ```
 
 ---
 
-## 2. Real-Time Audio & Transcription Flow
+## 3. Audio Capture & VAD Pipeline (`src/lib/audio.ts`)
 
-### Engine 1: Self-Hosted Open-Source Whisper (Primary)
-Vercel serverless functions do not support persistent WebSocket servers, and free-tier PaaS instances (512 MB RAM) cannot hold Whisper in memory. Therefore, the browser connects **directly** to the Dockerized FastAPI service hosted on Hugging Face Spaces (16 GB RAM free tier).
-
-1. **Cold-Start Check:** Before opening the WebSocket, the browser calls `GET {NEXT_PUBLIC_WHISPER_HTTP_URL}/health` with retry/backoff. If the container is waking up, the UI displays `"Waking up Whisper server..."`.
-2. **Audio Capture (16kHz Mono PCM -> WAV):**
-   - Browser opens `navigator.mediaDevices.getUserMedia({ audio: true })`.
-   - `AudioContext` (sampleRate: `16000`) captures raw `Float32Array` samples and converts them to 16-bit signed PCM (`Int16Array`).
-   - Every ~2.5 seconds (or when speech energy crosses a threshold and pauses), the client prepends a 44-byte WAV header and sends the binary buffer over `WSS /ws/transcribe`.
-   - *Design rationale:* Using 16kHz WAV chunks avoids the `MediaRecorder` WebM header bug where only chunk 0 contains the EBML container header and subsequent chunks fail to decode.
-3. **Server Inference (`faster-whisper`):**
-   - Model: `small` (or `base` if lower latency is needed), `device="cpu"`, `compute_type="int8"`.
-   - Parameters: `vad_filter=True`, `language=None` (auto-detect), and `initial_prompt="Aaj mera interview hai for the AI engineer role, mujhe Python aur React aata hai."` to bias Whisper toward natural Hindi + English (Hinglish) code-switching.
-   - Server responds with JSON:
-     ```json
-     {
-       "type": "transcript",
-       "text": "Haan mujhe React aur Python dono aate hain",
-       "language": "hi",
-       "is_final": true
-     }
-     ```
-
-### Engine 2: Browser Web Speech API (Fallback)
-- Uses `window.SpeechRecognition || window.webkitSpeechRecognition` with `continuous = true`, `interimResults = true`, and selectable `lang` (`hi-IN` or `en-IN`).
-- Streams interim words (grey) and finalized sentences (solid) with zero server latency.
-- Acts as an instant fallback if the user is on a restricted network or while the self-hosted Whisper container is warming up.
+| Parameter | Value | Purpose |
+| :--- | :--- | :--- |
+| **Target Sample Rate** | `16,000 Hz` | Native sample rate expected by Whisper models (downsampled if browser hardware uses 44.1/48 kHz) |
+| **Pre-roll Buffer** | `150 ms` (2,400 samples) | Prepended on speech onset so initial consonants/syllables are never clipped |
+| **Speech Threshold** | `0.014` RMS | Distinguishes active speech from ambient room noise |
+| **Silence Hangover** | `550 ms` | Flushes the buffered phrase after a natural pause between sentences |
+| **Minimum Utterance** | `450 ms` (7,200 samples) | Discards transient clicks/pops shorter than real speech |
+| **Maximum Chunk** | `8.0 s` | Forces a flush during continuous monologues to bound latency |
+| **Container Format** | `44-byte RIFF/WAV` (16-bit PCM) | Guarantees every chunk is self-contained and decodable independently |
 
 ---
 
-## 3. Database Schema (Prisma + PostgreSQL)
+## 4. Multilingual & Transliteration Design
+
+Whisper models are trained to output Hindi in **Devanagari** (`मुझे Python आता है`) when auto-detected or set to `hi`, and to **translate** Hindi into English (`I know Python`) when forced to `language: "en"`.
+
+To support **Romanized Hinglish** accurately without losing Hindi vocabulary:
+- **`Hinglish` (`hi-en`):**
+  - *Whisper AI:* Transcribes with `whisper-large-v3` (`verbose_json`, `temperature: 0`). If the output contains Devanagari characters (`/[\u0900-\u097F]/`), `transliterateDevanagariToHinglish()` converts only the Devanagari segments into Romanized Hinglish via `llama-3.1-8b-instant` while preserving English words verbatim. Pure English output bypasses the transliteration call.
+  - *Browser Speech:* Uses `en-IN` (Indian English), which natively handles English and common Hinglish vocabulary in Latin script.
+- **`Hindi (हिंदी)` (`hi-IN`):**
+  - *Whisper AI:* Locks `language: "hi"` and skips transliteration to return Devanagari script.
+  - *Browser Speech:* Uses `hi-IN` to return Devanagari script.
+
+---
+
+## 5. Database Schema (`prisma/schema.prisma`)
 
 ```prisma
-datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
-}
-
-generator client {
-  provider = "prisma-client-js"
-}
-
 model Transcript {
   id          String   @id @default(cuid())
   title       String   @default("Untitled Recording")
@@ -75,63 +83,26 @@ model Transcript {
 }
 ```
 
+The descending index on `createdAt` optimizes the default chronological listing in `GET /api/transcripts`.
+
 ---
 
-## 4. REST API Contract (Next.js Route Handlers)
+## 6. API Contracts
+
+### `GET /api/transcribe`
+Returns Whisper provider availability (`{ ok: boolean, provider: "groq-whisper" | "hf-inference" | "self-hosted-whisper" | null }`). Used by the Voice Studio header to render the live backend health indicator.
+
+### `POST /api/transcribe`
+- **Input:** `multipart/form-data` with `file` (`audio/wav`), `language` (`"hi-en" | "hi-IN"`), and optional `prompt` (last 120 chars of prior transcript for continuity).
+- **Output (`200 OK`):** `{ "text": string, "language": string, "provider": string }`
 
 ### `GET /api/transcripts`
-- **Query Params:** `search` (optional string), `page` (default `1`), `limit` (default `10`).
-- **Response (`200 OK`):**
-  ```json
-  {
-    "items": [
-      {
-        "id": "cm...",
-        "title": "Haan mujhe React aur Python...",
-        "text": "Haan mujhe React aur Python dono aate hain.",
-        "language": "hi-en",
-        "engine": "whisper",
-        "durationSec": 4.2,
-        "createdAt": "2026-12-09T07:30:00.000Z",
-        "updatedAt": "2026-12-09T07:30:00.000Z"
-      }
-    ],
-    "total": 1,
-    "page": 1,
-    "totalPages": 1
-  }
-  ```
+- **Query Params:** `search` (case-insensitive match on `title` and `text`), `page` (default `1`), `limit` (default `10`).
+- **Output (`200 OK`):** `{ "items": Transcript[], "total": number, "page": number, "totalPages": number }`
 
 ### `POST /api/transcripts`
 - **Body:** `{ "text": string, "title"?: string, "language"?: string, "engine"?: string, "durationSec"?: number }`
-- **Validation:** `text` must be non-empty after trimming.
-- **Response (`201 Created`):** Created `Transcript` object.
+- **Output (`201 Created`):** Created `Transcript` record (auto-generates `title` from the first 40 characters if omitted).
 
-### `PUT /api/transcripts/[id]`
-- **Body:** `{ "title"?: string, "text"?: string, "language"?: string }`
-- **Response (`200 OK`):** Updated `Transcript` object (`404` if not found).
-
-### `DELETE /api/transcripts/[id]`
-- **Response (`200 OK`):** `{ "deleted": true, "id": "..." }` (`404` if not found).
-
----
-
-## 5. Whisper Microservice API Contract
-
-### `GET /health`
-- **Response (`200 OK`):** `{ "status": "ok", "model": "small", "compute_type": "int8" }`
-
-### `POST /transcribe`
-- **Body:** `multipart/form-data` with `file` (WAV/WEBM/MP3).
-- **Response (`200 OK`):** `{ "text": "...", "language": "hi", "duration": 2.5 }`
-
-### `WS /ws/transcribe`
-- **Client -> Server:** Binary frames containing 16kHz mono 16-bit WAV/PCM audio chunks.
-- **Server -> Client:** JSON text frames:
-  ```json
-  { "type": "transcript", "text": "...", "language": "hi", "is_final": true }
-  ```
-  or on error:
-  ```json
-  { "type": "error", "message": "..." }
-  ```
+### `PUT /api/transcripts/[id]` & `DELETE /api/transcripts/[id]`
+- Standard REST update (`title`, `text`, `language`) and deletion by `id`, returning `404` when the record does not exist.

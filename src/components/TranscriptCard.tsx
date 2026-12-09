@@ -1,282 +1,135 @@
 "use client";
 
-import { useState, useCallback } from "react";
-import {
-  Pencil,
-  Trash2,
-  Copy,
-  Volume2,
-  VolumeX,
-  Check,
-  X,
-  Save,
-  Clock,
-  Zap,
-  Cpu,
-} from "lucide-react";
-
-interface Transcript {
-  id: string;
-  title: string;
-  text: string;
-  language: string;
-  engine: string;
-  durationSec: number;
-  createdAt: string;
-}
+import { Volume2, VolumeX, Copy, Download, Pencil, Trash2 } from "lucide-react";
+import type { TranscriptItem } from "@/types/transcript";
+import { formatRelativeTime, highlightText } from "@/lib/highlight";
 
 interface TranscriptCardProps {
-  transcript: Transcript;
-  onDelete: (id: string) => Promise<void>;
-  onUpdate: (id: string, data: { title?: string; text?: string }) => Promise<void>;
-  onToast: (message: string, type: "success" | "error" | "info") => void;
-}
-
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const s = Math.floor(diff / 1000);
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min${m > 1 ? "s" : ""} ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} hr${h > 1 ? "s" : ""} ago`;
-  const d = Math.floor(h / 24);
-  if (d < 7) return `${d} day${d > 1 ? "s" : ""} ago`;
-  return new Date(iso).toLocaleDateString();
+  item: TranscriptItem;
+  searchQuery: string;
+  selected: boolean;
+  isSpeaking: boolean;
+  onToggleSelect: () => void;
+  onOpenSheet: () => void;
+  onCopy: () => void;
+  onToggleSpeak: () => void;
+  onDownload: () => void;
+  onDelete: () => void;
 }
 
 export function TranscriptCard({
-  transcript,
+  item,
+  searchQuery,
+  selected,
+  isSpeaking,
+  onToggleSelect,
+  onOpenSheet,
+  onCopy,
+  onToggleSpeak,
+  onDownload,
   onDelete,
-  onUpdate,
-  onToast,
 }: TranscriptCardProps) {
-  const [editing, setEditing] = useState(false);
-  const [editTitle, setEditTitle] = useState(transcript.title);
-  const [editText, setEditText] = useState(transcript.text);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-
-  const handleSave = async () => {
-    setSaving(true);
-    await onUpdate(transcript.id, { title: editTitle, text: editText });
-    setSaving(false);
-    setEditing(false);
-    onToast("Changes saved", "success");
-  };
-
-  const handleCancelEdit = () => {
-    setEditTitle(transcript.title);
-    setEditText(transcript.text);
-    setEditing(false);
-  };
-
-  const handleCopy = useCallback(async () => {
-    await navigator.clipboard.writeText(transcript.text);
-    setCopied(true);
-    onToast("Copied to clipboard", "success");
-    setTimeout(() => setCopied(false), 2000);
-  }, [transcript.text, onToast]);
-
-  const handleReadAloud = useCallback(() => {
-    if (speaking) {
-      window.speechSynthesis.cancel();
-      setSpeaking(false);
-      return;
-    }
-    const utter = new SpeechSynthesisUtterance(transcript.text);
-    utter.lang = transcript.language === "hi-en" ? "hi-IN" : "en-IN";
-    utter.onend = () => setSpeaking(false);
-    utter.onerror = () => setSpeaking(false);
-    setSpeaking(true);
-    window.speechSynthesis.speak(utter);
-  }, [speaking, transcript.text, transcript.language]);
-
-  const handleDelete = async () => {
-    setDeleting(true);
-    await onDelete(transcript.id);
-    onToast("Deleted", "success");
-  };
-
-  const EngineIcon = transcript.engine === "whisper" ? Cpu : Zap;
-  const engineStyle =
-    transcript.engine === "whisper"
-      ? "bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-400 border border-violet-200 dark:border-violet-800"
-      : "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800";
-
   return (
-    <article className="group bg-white dark:bg-neutral-900/60 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-sm hover:shadow-md hover:border-neutral-300 dark:hover:border-neutral-700 transition-all flex flex-col gap-4 animate-fade-in-up">
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex-1 min-w-0">
-          {editing ? (
+    <article
+      onClick={onOpenSheet}
+      className={`cursor-pointer rounded-xl border bg-[var(--surface)] p-5 transition-all hover:border-[var(--primary)]/40 flex flex-col justify-between gap-4 ${
+        selected ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"
+      }`}
+    >
+      <div className="space-y-2.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
             <input
-              autoFocus
-              className="w-full text-sm font-semibold bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-500 text-neutral-900 dark:text-neutral-100"
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
+              type="checkbox"
+              checked={selected}
+              onClick={(e) => e.stopPropagation()}
+              onChange={onToggleSelect}
+              aria-label={`Select ${item.title}`}
+              className="mt-1 rounded border-[var(--border)] accent-[var(--primary)] shrink-0"
             />
-          ) : (
-            <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
-              {transcript.title}
-            </h3>
-          )}
-          <div className="flex items-center gap-2 mt-1">
-            <Clock size={11} className="text-neutral-400" />
-            <span className="text-xs text-neutral-400">
-              {relativeTime(transcript.createdAt)}
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-[var(--text)] truncate">
+                {highlightText(item.title, searchQuery)}
+              </h3>
+              <p
+                className="text-[11px] text-[var(--muted)]"
+                title={new Date(item.createdAt).toLocaleString()}
+              >
+                {formatRelativeTime(item.createdAt)} · {Math.round(item.durationSec)}s
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--text)]">
+              {item.engine === "whisper" ? "Whisper" : "Browser"}
             </span>
-            {transcript.durationSec > 0 && (
-              <span className="text-xs text-neutral-300 dark:text-neutral-600">
-                · {transcript.durationSec}s
-              </span>
-            )}
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--muted)]">
+              {item.language}
+            </span>
           </div>
         </div>
 
-        {/* Badges */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span
-            className={`flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium ${engineStyle}`}
-          >
-            <EngineIcon size={10} strokeWidth={2} />
-            {transcript.engine}
-          </span>
-          <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700">
-            {transcript.language}
-          </span>
-        </div>
+        <p className="text-sm text-[var(--muted)] line-clamp-3 transcript-typography">
+          {highlightText(item.text, searchQuery)}
+        </p>
       </div>
 
-      {/* Text body */}
-      {editing ? (
-        <textarea
-          className="w-full text-sm bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-lg px-3 py-2.5 resize-none focus:outline-none focus:ring-2 focus:ring-violet-500 text-neutral-900 dark:text-neutral-100 leading-relaxed"
-          rows={5}
-          value={editText}
-          onChange={(e) => setEditText(e.target.value)}
-        />
-      ) : (
-        <p className="text-sm text-neutral-700 dark:text-neutral-300 leading-relaxed line-clamp-4">
-          {transcript.text}
-        </p>
-      )}
-
-      {/* Actions */}
-      <div className="flex items-center gap-1.5 pt-1 border-t border-neutral-100 dark:border-neutral-800">
-        {editing ? (
-          <>
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="flex items-center gap-1.5 text-xs bg-violet-600 hover:bg-violet-700 text-white px-3 py-1.5 rounded-lg disabled:opacity-60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-            >
-              <Save size={12} />
-              {saving ? "Saving…" : "Save"}
-            </button>
-            <button
-              onClick={handleCancelEdit}
-              className="flex items-center gap-1.5 text-xs bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 px-3 py-1.5 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400"
-            >
-              <X size={12} />
-              Cancel
-            </button>
-          </>
-        ) : (
-          <>
-            <ActionBtn
-              onClick={() => setEditing(true)}
-              title="Edit"
-              icon={<Pencil size={14} />}
-            />
-            <ActionBtn
-              onClick={handleCopy}
-              title={copied ? "Copied!" : "Copy"}
-              icon={
-                copied ? (
-                  <Check size={14} className="text-emerald-500" />
-                ) : (
-                  <Copy size={14} />
-                )
-              }
-            />
-            <ActionBtn
-              onClick={handleReadAloud}
-              title={speaking ? "Stop reading" : "Read aloud"}
-              icon={
-                speaking ? (
-                  <VolumeX size={14} className="text-violet-600 dark:text-violet-400" />
-                ) : (
-                  <Volume2 size={14} />
-                )
-              }
-              active={speaking}
-            />
-
-            <div className="flex-1" />
-
-            {confirmDelete ? (
-              <div className="flex items-center gap-2 animate-fade-in-up">
-                <span className="text-xs text-neutral-500">Delete?</span>
-                <button
-                  onClick={handleDelete}
-                  disabled={deleting}
-                  className="text-xs bg-red-600 hover:bg-red-700 text-white px-2.5 py-1.5 rounded-lg disabled:opacity-60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-                >
-                  {deleting ? "…" : "Yes, delete"}
-                </button>
-                <button
-                  onClick={() => setConfirmDelete(false)}
-                  className="text-xs bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 px-2.5 py-1.5 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <ActionBtn
-                onClick={() => setConfirmDelete(true)}
-                title="Delete"
-                icon={<Trash2 size={14} />}
-                danger
-              />
-            )}
-          </>
-        )}
+      <div
+        className="flex items-center justify-end gap-1 pt-3 border-t border-[var(--border)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={onToggleSpeak}
+          aria-label={isSpeaking ? "Stop reading aloud" : "Read aloud"}
+          title="Read Aloud (TTS)"
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs transition-colors ${
+            isSpeaking
+              ? "bg-[var(--primary-soft)] text-[var(--primary)]"
+              : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)]"
+          }`}
+        >
+          {isSpeaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          <span>{isSpeaking ? "Stop" : "Listen"}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onCopy}
+          aria-label="Copy transcript"
+          title="Copy"
+          className="p-1.5 rounded-md text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors"
+        >
+          <Copy size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={onDownload}
+          aria-label="Download transcript"
+          title="Download .txt"
+          className="p-1.5 rounded-md text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors"
+        >
+          <Download size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenSheet}
+          aria-label="Edit transcript"
+          title="Edit"
+          className="p-1.5 rounded-md text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors"
+        >
+          <Pencil size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          aria-label="Delete transcript"
+          title="Delete"
+          className="p-1.5 rounded-md text-[var(--muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors"
+        >
+          <Trash2 size={14} />
+        </button>
       </div>
     </article>
-  );
-}
-
-function ActionBtn({
-  onClick,
-  title,
-  icon,
-  active,
-  danger,
-}: {
-  onClick: () => void;
-  title: string;
-  icon: React.ReactNode;
-  active?: boolean;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      aria-label={title}
-      className={`p-2 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-        danger
-          ? "text-neutral-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
-          : active
-          ? "text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-900/30"
-          : "text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-700 dark:hover:text-neutral-300"
-      }`}
-    >
-      {icon}
-    </button>
   );
 }

@@ -90,7 +90,6 @@ def transcribe_audio(audio: np.ndarray) -> dict:
         language=None,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 300},
-        initial_prompt=INITIAL_PROMPT,
         beam_size=3,
         best_of=3,
         temperature=0.0,

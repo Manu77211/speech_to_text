@@ -1,8 +1,6 @@
 # Implementation Plan — Multilingual Real-Time Speech-to-Text App
 
-> **Purpose:** This document is a complete, self-contained handoff and execution blueprint for building and deploying the **Procucev AI Tech Hiring Assignment** in 1 day. Any developer or AI assistant can pick up from any step below.
-
----
+>
 
 ## 1. Assignment Requirements Checklist
 - [ ] **Real-Time Multilingual Speech-to-Text:** User speaks a sentence in real time (e.g., Hindi + English / Hinglish code-switching) and sees live transcription.
@@ -135,8 +133,4 @@ speech_to_text/
 
 ---
 
-## 5. Handoff Notes for Next Agent / Session
-If you are resuming this project:
-1. Check `git status` and existing folders (`src/`, `prisma/`, `whisper-service/`) to see which Phase above is already complete.
-2. Read `ARCHITECTURE.md` before modifying the audio streaming or WebSocket protocol.
-3. Read `DEPLOYMENT.md` before changing environment variables or CORS settings.
+

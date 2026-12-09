@@ -1,39 +1,45 @@
 # Deployment Guide
 
-This guide covers deploying the full application on free cloud tiers with **zero paid plans**:
-1. **Database:** Neon (PostgreSQL)
-2. **Web App + CRUD API + Whisper Proxy:** Vercel (Next.js)
-3. **Open-Source Whisper Inference:** Hugging Face Serverless Inference API (`HF_TOKEN`, free) or Groq Whisper (`GROQ_API_KEY`, free) — no Docker/Pro plan required!
+This guide covers deploying **HinglishSTT** on free-tier cloud infrastructure:
+- **Web App & API:** Vercel (Next.js App Router)
+- **Database:** Neon (Serverless PostgreSQL)
+- **Whisper Inference:** Groq (`whisper-large-v3` + `llama-3.1-8b-instant`) or Hugging Face Serverless Inference API
 
 ---
 
-## Step 1: Deploy PostgreSQL on Neon
-1. Create a free account at [neon.tech](https://neon.tech) and create a project.
-2. Copy the **Connection String** (e.g. `postgresql://user:pass@ep-xxx.aws.neon.tech/neondb?sslmode=require`).
+## 1. Provision PostgreSQL on Neon
+1. Create a project at [neon.tech](https://neon.tech).
+2. Copy the pooled PostgreSQL connection string (`postgresql://...?sslmode=require`).
+3. Apply the Prisma schema to the production database:
+   ```bash
+   npx prisma migrate deploy
+   ```
 
 ---
 
-## Step 2: Get a Free Whisper Inference Key (Pick One)
-- **Option A — Hugging Face (Uses `openai/whisper-large-v3-turbo` on HF):**
-  1. Go to [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
-  2. Create a free **Fine-grained** or **Read** token with **"Make calls to Inference Providers"** permission.
-  3. Set `HF_TOKEN` in `.env` and Vercel Environment Variables.
-- **Option B — Groq (Ultra-fast ~200ms `whisper-large-v3-turbo`):**
-  1. Go to [console.groq.com/keys](https://console.groq.com/keys) (free, no credit card).
-  2. Create an API key and set `GROQ_API_KEY` in `.env` and Vercel Environment Variables.
+## 2. Configure Whisper Inference Credentials
+Choose one provider for `/api/transcribe`:
 
-*(Optional local self-hosting: You can still run `whisper-service/` locally via `uvicorn main:app --port 8000` with `NEXT_PUBLIC_WHISPER_HTTP_URL` and `NEXT_PUBLIC_WHISPER_WS_URL` set in `.env`.)*
+- **Groq (Recommended):**
+  1. Generate an API key at [console.groq.com/keys](https://console.groq.com/keys).
+  2. Set `GROQ_API_KEY` in `.env` and Vercel Environment Variables.
+  3. Enables `whisper-large-v3` transcription, segment-level `no_speech_prob` filtering, and automatic Devanagari-to-Hinglish transliteration.
+
+- **Hugging Face Inference API:**
+  1. Generate a token with Inference permissions at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
+  2. Set `HF_TOKEN` in `.env` and Vercel Environment Variables.
+
+*(Optional local self-hosting: Run `uvicorn main:app --host 0.0.0.0 --port 8000` inside `whisper-service/` and set `NEXT_PUBLIC_WHISPER_HTTP_URL` / `NEXT_PUBLIC_WHISPER_WS_URL` in `.env`.)*
 
 ---
 
-## Step 3: Deploy Next.js App on Vercel
-1. Push this repository to GitHub.
-2. Import the GitHub repo in [vercel.com/new](https://vercel.com/new).
-3. Add the following **Environment Variables** in Vercel Project Settings:
-   - `DATABASE_URL`: Your Neon PostgreSQL connection string
-   - `HF_TOKEN` (and/or `GROQ_API_KEY`): Your free Whisper inference key
-4. Ensure `package.json` `build` runs `prisma generate && next build` (or set Vercel Build Command to `npx prisma generate && npm run build`).
-5. Deploy and test the live Vercel URL:
-   - Test **Browser Speech** mode (instant Web Speech API).
-   - Test **Whisper AI** mode (streams 16kHz WAV chunks to `/api/transcribe`).
-   - Save a transcript and verify Search, Edit, Delete, Copy, and Read Aloud on `/dashboard`.
+## 3. Deploy to Vercel
+1. Push the repository to GitHub (`https://github.com/Manu77211/speech_to_text`).
+2. Import the repository at [vercel.com/new](https://vercel.com/new).
+3. Configure **Environment Variables**:
+   - `DATABASE_URL` — Neon PostgreSQL connection string
+   - `GROQ_API_KEY` (and/or `HF_TOKEN`) — Whisper inference key
+4. The `build` script in `package.json` runs `prisma generate && next build` automatically.
+5. Deploy and verify:
+   - `/` — Verify **Browser Speech** and **Whisper AI** health dot (`Ready`), record a Hinglish phrase, and save.
+   - `/dashboard` — Verify search, filters, inline edit sheet, CSV/TXT export, Read Aloud (TTS), and delete.

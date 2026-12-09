@@ -1,15 +1,16 @@
 /**
- * 16kHz Mono PCM -> WAV Chunk Recorder
+ * 16kHz Mono PCM -> WAV Phrase-Aware (VAD) Chunk Recorder
  *
- * Avoids the MediaRecorder WebM timeslice bug where chunks after #0 lack
- * EBML container headers and fail to decode independently in Whisper.
+ * Buffers speech continuously and flushes on a ~550ms natural pause
+ * (or at 8s max), with a 150ms pre-roll so words are never chopped mid-syllable.
  */
 
 const TARGET_SAMPLE_RATE = 16000;
-const CHUNK_DURATION_SEC = 2.5;
-const CHUNK_SAMPLE_COUNT = TARGET_SAMPLE_RATE * CHUNK_DURATION_SEC; // 40,000 samples
-const MIN_FLUSH_SAMPLES = TARGET_SAMPLE_RATE * 0.3; // 0.3s minimum on stop
-const SILENCE_RMS_THRESHOLD = 0.005;
+const PRE_ROLL_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.15); // 150ms pre-roll
+const MIN_SPEECH_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.45); // 450ms min utterance
+const MAX_CHUNK_SAMPLES = TARGET_SAMPLE_RATE * 8; // 8s max continuous phrase
+const SILENCE_HANGOVER_MS = 550; // flush after 550ms pause
+const SPEECH_RMS_THRESHOLD = 0.014;
 
 function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
   if (inputRate === TARGET_SAMPLE_RATE) return input;
@@ -43,13 +44,13 @@ function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   view.setUint32(4, 36 + numSamples * 2, true);
   writeString(8, "WAVE");
   writeString(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate (sampleRate * 1ch * 2bytes)
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeString(36, "data");
   view.setUint32(40, numSamples * 2, true);
 
@@ -81,7 +82,10 @@ export class AudioChunkRecorder {
   private audioCtx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-  private buffer: number[] = [];
+  private preRoll: number[] = [];
+  private speechBuffer: number[] = [];
+  private isSpeaking = false;
+  private lastSpeechTime = 0;
   private options: AudioChunkRecorderOptions;
 
   constructor(options: AudioChunkRecorderOptions) {
@@ -94,10 +98,14 @@ export class AudioChunkRecorder {
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
+        autoGainControl: true,
       },
     });
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
     this.audioCtx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
     const actualRate = this.audioCtx.sampleRate;
 
@@ -110,12 +118,38 @@ export class AudioChunkRecorder {
       this.options.onLevel?.(Math.min(100, rms * 500));
 
       const downsampled = downsampleTo16k(input, actualRate);
-      for (let i = 0; i < downsampled.length; i++) {
-        this.buffer.push(downsampled[i]);
+      const now = Date.now();
+
+      if (rms >= SPEECH_RMS_THRESHOLD) {
+        if (!this.isSpeaking) {
+          this.isSpeaking = true;
+          // Prepend pre-roll so the first syllable isn't clipped
+          this.speechBuffer.push(...this.preRoll);
+          this.preRoll = [];
+        }
+        this.lastSpeechTime = now;
+        for (let i = 0; i < downsampled.length; i++) {
+          this.speechBuffer.push(downsampled[i]);
+        }
+      } else if (this.isSpeaking) {
+        for (let i = 0; i < downsampled.length; i++) {
+          this.speechBuffer.push(downsampled[i]);
+        }
+        if (now - this.lastSpeechTime >= SILENCE_HANGOVER_MS) {
+          this.flushSpeech();
+        }
+      } else {
+        // Maintain rolling 150ms pre-roll while idle
+        for (let i = 0; i < downsampled.length; i++) {
+          this.preRoll.push(downsampled[i]);
+        }
+        if (this.preRoll.length > PRE_ROLL_SAMPLES) {
+          this.preRoll.splice(0, this.preRoll.length - PRE_ROLL_SAMPLES);
+        }
       }
 
-      if (this.buffer.length >= CHUNK_SAMPLE_COUNT) {
-        this.flushChunk();
+      if (this.speechBuffer.length >= MAX_CHUNK_SAMPLES) {
+        this.flushSpeech();
       }
     };
 
@@ -123,29 +157,27 @@ export class AudioChunkRecorder {
     this.processor.connect(this.audioCtx.destination);
   }
 
-  private flushChunk(isFinal = false): void {
-    const minLen = isFinal ? MIN_FLUSH_SAMPLES : CHUNK_SAMPLE_COUNT;
-    if (this.buffer.length < minLen) {
-      if (isFinal) this.buffer = [];
+  private flushSpeech(): void {
+    this.isSpeaking = false;
+    if (this.speechBuffer.length < MIN_SPEECH_SAMPLES) {
+      this.speechBuffer = [];
       return;
     }
 
-    const slice = isFinal
-      ? this.buffer.splice(0, this.buffer.length)
-      : this.buffer.splice(0, CHUNK_SAMPLE_COUNT);
+    const samples = new Float32Array(this.speechBuffer);
+    this.speechBuffer = [];
 
-    const floatSamples = new Float32Array(slice);
-    // Skip sending pure silence to avoid Whisper hallucinations ("Thank you", etc.)
-    if (computeRms(floatSamples) < SILENCE_RMS_THRESHOLD) {
+    if (computeRms(samples) < SPEECH_RMS_THRESHOLD * 0.6) {
       return;
     }
 
-    const wavBlob = encodeWav(floatSamples, TARGET_SAMPLE_RATE);
+    const wavBlob = encodeWav(samples, TARGET_SAMPLE_RATE);
     this.options.onChunk(wavBlob);
   }
 
   stop(): void {
-    this.flushChunk(true);
+    this.flushSpeech();
+    this.preRoll = [];
     this.processor?.disconnect();
     this.source?.disconnect();
     this.processor = null;
